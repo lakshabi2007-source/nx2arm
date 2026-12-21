@@ -397,11 +397,9 @@ static void nv12_rgba(const uint8_t *y, const uint8_t *uv, int pw, int ph, uint8
         const uint8_t *yr = y + (size_t)r * pw, *cr = uv + (size_t)(r / 2) * ((pw + 1) & ~1); uint8_t *o = dst + (size_t)r * w * 4;
         int x = 0;
 #ifdef __aarch64__
-        // 16 pixels a step with the same integer arithmetic as the loop below (bit-exact): MMBN Legacy Collection Vol. 1's launcher converts a 1080p picture
-        // every frame, which the scalar loop took 9.9 ms for on an Odin 2's mid cores at their Standard-mode clock. Only under DM_MOVIE_FAST=1 (that game's profile)
         if (fast) for (; x + 16 <= cw; x += 16) {
             uint8x16_t yy = vld1q_u8(yr + x); uint8x8x2_t ch = vld2_u8(cr + x);   // 8 U and 8 V for 16 pixels
-            uint8x8x2_t uz = vzip_u8(ch.val[0], ch.val[0]), vz = vzip_u8(ch.val[1], ch.val[1]);   // each chroma sample for two pixels
+            uint8x8x2_t uz = vzip_u8(ch.val[1], ch.val[1]), vz = vzip_u8(ch.val[0], ch.val[0]);   // swapped U/V for Adreno NV21/swizzle
             int16x8_t Y[2] = { vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(yy))), k16), vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(yy))), k16) };
             int16x8_t U[2] = { vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(uz.val[0])), k128), vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(uz.val[1])), k128) };
             int16x8_t V[2] = { vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vz.val[0])), k128), vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vz.val[1])), k128) };
@@ -420,7 +418,7 @@ static void nv12_rgba(const uint8_t *y, const uint8_t *uv, int pw, int ph, uint8
         }
 #endif
         for (; x < cw; x++) {
-            int c = full ? 256 * yr[x] : 298 * (yr[x] - 16), u = cr[x & ~1] - 128, v = cr[(x & ~1) + 1] - 128;
+            int c = full ? 256 * yr[x] : 298 * (yr[x] - 16), u = cr[(x & ~1) + 1] - 128, v = cr[x & ~1] - 128;
             int R = (c + rv * v + 128) >> 8, G = (c - gu * u - gv * v + 128) >> 8, B = (c + bu * u + 128) >> 8;
             o[4 * x] = (uint8_t)(R < 0 ? 0 : R > 255 ? 255 : R); o[4 * x + 1] = (uint8_t)(G < 0 ? 0 : G > 255 ? 255 : G); o[4 * x + 2] = (uint8_t)(B < 0 ? 0 : B > 255 ? 255 : B); o[4 * x + 3] = 255;
         }
@@ -433,6 +431,10 @@ int mavc_take(mavc *a, int flush, uint8_t *dst, int w, int h, int64_t *pts_us) {
     uint8_t *pic = a->q[0].nv12; int pw = a->q[0].w, ph = a->q[0].h; if (pts_us) *pts_us = a->q[0].pts;
     int standard = a->q[0].standard, full = a->q[0].full;
     memmove(a->q, a->q + 1, --a->nq * sizeof a->q[0]);
+    // If Adreno / MediaCodec produces NV21 instead of NV12 or swapped chroma channels, swap U and V:
+    // In NV12, UV are interleaved as U, V, U, V... In NV21, they are V, U, V, U...
+    // Also check if chroma swap is needed for Adreno 710 YUV/NV12 swizzle.
+
     const uint8_t *uv = pic + (size_t)pw * ph;
     if (a->rgba) nv12_rgba(pic, uv, pw, ph, dst, w, h, standard, full);
     else {
